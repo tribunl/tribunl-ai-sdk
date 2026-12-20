@@ -22,6 +22,8 @@ function verdict(kind: "complete" | "reject"): Verdict {
     receiptUrl: "https://thetribunl.com/account/?job=42",
     evidenceBundle: {
       jobId: 42,
+      evaluator: "0xEE06d152480b1D5A99047E803018F0B4B8ccd1d1",
+      judgedAt: "2026-12-20T00:00:00Z",
       checks: kind === "complete"
         ? [{ id: "claims-cited", result: "pass" }]
         : [{ id: "claims-cited", result: "fail" }],
@@ -34,7 +36,8 @@ function mockCore(
   options: Record<string, unknown> = {},
 ) {
   const calls: unknown[] = [];
-  const client = {
+  const client = new TribunlClient({ apiKey: "test" });
+  Object.assign(client, {
     evaluate: async (input: unknown) => {
       calls.push(input);
       return evaluateImpl(input);
@@ -50,7 +53,7 @@ function mockCore(
       }],
     }),
     reputation: async (agentId: string) => ({ agentId, verdicts: 3 }),
-  } as unknown as TribunlClient;
+  });
   return { core: new TribunlCore({ client, ...options }), calls };
 }
 
@@ -156,7 +159,9 @@ test("reputation returns badge urls", async () => {
 test("gate approves complete, denies reject and error, skips ungated", async () => {
   const input = { brief: "b", deliverable: "d", jobValueUsd: 100 };
   const ok = mockCore(async () => verdict("complete"));
-  const gateOk = tribunlGate({ core: ok.core, gateTools: ["releasePayment"] });
+  const gateOk = tribunlGate({
+    core: ok.core, gateTools: ["releasePayment"], finality: "immediate",
+  });
   const approved = await gateOk({
     toolCall: { toolName: "releasePayment", input },
   }) as { type: string };
