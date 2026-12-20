@@ -1,1 +1,69 @@
-{"author":"Tribunl","bugs":{"url":"https://github.com/tribunl/tribunl-ai-sdk/issues"},"dependencies":{"@tribunl/sdk":"^0.1.0"},"description":"Vercel AI SDK tools and verdict gate for Tribunl, the independent evaluator that judges delivered work against a published checklist and returns a complete or reject verdict with an evidence bundle.","devDependencies":{"@tribunl/sdk":"^0.1.0","@types/node":"^22.0.0","ai":"^7.1.15","typescript":"^5.6.0","zod":"^4.6.7"},"engines":{"node":">=18"},"exports":{".":{"import":"./dist/esm/index.js","require":"./dist/cjs/index.js","types":"./dist/esm/index.d.ts"},"./package.json":"./package.json"},"files":["dist","README.md","LICENSE"],"homepage":"https://thetribunl.com","keywords":["tribunl","ai-sdk","vercel-ai-sdk","agent","evaluation","verdict","tool-approval"],"license":"MIT","main":"./dist/cjs/index.js","module":"./dist/esm/index.js","name":"@tribunl/ai-sdk","peerDependencies":{"ai":"^7.0.0","zod":"^3.25.0 || ^4.0.0"},"publishConfig":{"access":"public"},"repository":{"type":"git","url":"git+https://github.com/tribunl/tribunl-ai-sdk.git"},"scripts":{"build":"npm run clean && npm run build:esm && npm run build:cjs && node scripts/write-dist-package-types.mjs","build:cjs":"tsc -p tsconfig.cjs.json","build:esm":"tsc -p tsconfig.esm.json","clean":"node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true});require('node:fs').rmSync('.test-dist',{recursive:true,force:true})\"","test":"npm run build && tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js","typecheck":"tsc -p tsconfig.json --noEmit"},"sideEffects":false,"types":"./dist/esm/index.d.ts","version":"0.1.0"}
+{
+  "author": "Tribunl",
+  "bugs": {
+    "url": "https://github.com/tribunl/tribunl-ai-sdk/issues"
+  },
+  "dependencies": {
+    "@tribunl/sdk": "^0.2.0"
+  },
+  "description": "Vercel AI SDK tools and verdict gate for Tribunl, the independent evaluator that judges delivered work against a published checklist and returns a complete or reject verdict with an evidence bundle.",
+  "devDependencies": {
+    "@tribunl/sdk": "^0.2.0",
+    "@types/node": "^22.0.0",
+    "ai": "^7.1.15",
+    "typescript": "^5.6.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js",
+      "types": "./dist/esm/index.d.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://thetribunl.com",
+  "keywords": [
+    "tribunl",
+    "ai-sdk",
+    "vercel-ai-sdk",
+    "agent",
+    "evaluation",
+    "verdict",
+    "tool-approval"
+  ],
+  "license": "MIT",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "name": "@tribunl/ai-sdk",
+  "peerDependencies": {
+    "ai": "^7.0.0",
+    "zod": "^3.25.0 || ^4.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tribunl/tribunl-ai-sdk.git"
+  },
+  "scripts": {
+    "build": "npm run clean && npm run build:esm && npm run build:cjs && node scripts/write-dist-package-types.mjs",
+    "build:cjs": "tsc -p tsconfig.cjs.json",
+    "build:esm": "tsc -p tsconfig.esm.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true});require('node:fs').rmSync('.test-dist',{recursive:true,force:true})\"",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "sideEffects": false,
+  "types": "./dist/esm/index.d.ts",
+  "version": "0.2.0"
+}

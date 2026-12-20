@@ -60,9 +60,26 @@ enforcement, use the gate.
 
 ## Verdict gate
 
-`tribunlGate` is a `toolApproval` policy. Named tools run only
-on a complete verdict. Reject, payment required, budget spent,
-missing work, and every error deny. Fail closed.
+`tribunlGate` is a `toolApproval` policy aligned to Pay on
+Complete spec v0.1:
+https://thetribunl.com/standard/pay-on-complete-0.1/ . Named
+tools run only on a final complete verdict. Finality defaults
+to the 48 hour appeal window: complete inside the window does
+not approve the release tool, the denial reason carries
+pending-finality, the appeal deadline, and the Release Signal
+receipt. Call the gate again after the deadline, or with a
+real appeal waiver (`appealWaived: true`), to finalize without
+re-judging. `finality: "immediate"` is explicit opt-in chosen
+at agreement time: it approves on complete, and a later appeal
+can change the record and reputation, not money already
+released. Reject, payment required, budget spent, missing
+work, unknown or unsigned verdict, and every error deny. Fail
+closed. Duplicate calls approve at most once. Every outcome
+produces a Release Signal receipt: in the approval reason,
+from `gate.lastReceipt()` and `gate.receipts()`, and through
+the `onReceipt` option. Pass the receipt idempotency key to
+your rail so a retry cannot pay twice. Tribunl never holds
+funds, no take rate.
 
 ```ts
 import { generateText, isStepCount, tool } from "ai";
@@ -93,6 +110,8 @@ const result = await generateText({
     apiKey: process.env.TRIBUNL_API_KEY,
     gateTools: ["releasePayment"],
     checklist: "core",
+    // finality defaults to the 48 hour appeal window.
+    // finality: "immediate" approves on complete.
   }),
   prompt: "Review the delivered memo, then release payment.",
 });
@@ -101,6 +120,16 @@ const result = await generateText({
 The gate reads `brief`, `deliverable`, and `jobValueUsd` from
 the gated tool input. Pass static `brief` and `deliverable`, or
 an `extract` function, when your tool input uses other fields.
+Gate options also take `idempotencyKey`, `agreementId`, `rail`,
+`railJobId`, `buyer`, and `seller`, bound into the receipt.
+
+## Versions
+
+0.2.0 aligns the gate to Pay on Complete spec v0.1 and wraps
+`@tribunl/sdk` ^0.2.0. Behavior change from 0.1.0: the gate no
+longer approves a complete verdict inside the appeal window by
+default. Set `finality: "immediate"` for the old timing, chosen
+at agreement time.
 
 ## Spend guard
 
