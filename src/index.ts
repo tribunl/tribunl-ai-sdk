@@ -6,6 +6,11 @@
  * releases, reject holds. This is Pay on Complete: the rail or the
  * parties hold funds, Tribunl never does.
  *
+ * Gate semantics align to Pay on Complete spec v0.1
+ * (https://thetribunl.com/standard/pay-on-complete-0.1/):
+ * finality defaults to the 48 hour appeal window, complete
+ * inside the window does not approve the release tool, and a
+ * Release Signal receipt is produced on every gate outcome.
  * Implements the Tribunl framework adapter shared spec v0.1.
  * Thin wrapper over @tribunl/sdk. No judge logic, no payment
  * signing, and the API key is adapter configuration, never a
@@ -24,6 +29,9 @@ import {
 import type {
   EvaluateInput,
   JobType,
+  PayOnCompleteFinality,
+  PayOnCompleteResult,
+  ReleaseSignal,
   Source,
   TribunlClientOptions,
   Verdict,
@@ -80,6 +88,41 @@ export interface EvaluateArgs {
   jobType?: JobType | undefined;
   sources?: AdapterSource[] | undefined;
   idempotencyKey?: string | undefined;
+}
+
+/** Finality for the gate. Default "appeal-window" (48 hours).
+ * "immediate" is explicit opt-in chosen at agreement time: it
+ * approves on complete, and a later appeal can change the
+ * record and reputation, not money already released. */
+export type GateFinality = PayOnCompleteFinality;
+
+/** Release Signal receipt, Pay on Complete spec v0.1. Returned
+ * on every gate outcome, including holds. */
+export type GateReceipt = ReleaseSignal & { specVersion: "0.1" };
+
+export interface GateArgs extends EvaluateArgs {
+  finality?: GateFinality | undefined;
+  /** Losing party waived appeal. Only with a real waiver. */
+  appealWaived?: boolean | undefined;
+  agreementId?: string | undefined;
+  rail?: string | undefined;
+  railJobId?: string | undefined;
+  buyer?: string | undefined;
+  seller?: string | undefined;
+  /** Clock override in epoch milliseconds. For tests. */
+  now?: (() => number) | undefined;
+}
+
+export interface GateOutcome {
+  /** True only when the release tool may run, exactly once. */
+  approved: boolean;
+  state: "released" | "held" | "pending-finality" | "release-failed";
+  reason: string | null;
+  receipt: GateReceipt;
+  error: string | null;
+  /** Checkout URL when the verdict fee needs payment. */
+  checkoutUrl: string | null;
+  duplicate: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -230,6 +273,28 @@ export function normalizeEvaluateResult(
   };
 }
 
+const GATE_CHECKLISTS: Record<string, string> = {
+  core: "core-research",
+  research: "core-research",
+  "core-research": "core-research",
+  code: "core-code",
+  "core-code": "core-code",
+  data: "core-data",
+  "core-data": "core-data",
+  retail: "retail",
+  b2b: "b2b",
+};
+
+function mapGateChecklist(
+  checklist: string | undefined, jobType: JobType,
+): string {
+  if (checklist !== undefined && checklist.includes("/")) return checklist;
+  if (checklist !== undefined) {
+    return GATE_CHECKLISTS[checklist.trim().toLowerCase()] ?? checklist;
+  }
+  return GATE_CHECKLISTS[jobType] ?? "core-research";
+}
+
 /** Budget, dedupe, and result normalization over TribunlClient. */
 export class TribunlCore {
   readonly client: TribunlClient;
@@ -237,12 +302,21 @@ export class TribunlCore {
   readonly maxPriceUsd: number | undefined;
   private verdictsUsedCount = 0;
   private readonly cache = new Map<string, Json>();
+  private readonly gateCache = new Map<string, {
+    promise: Promise<PayOnCompleteResult>;
+    consumed: boolean;
+  }>();
+  private readonly gateReceipts: GateReceipt[] = [];
+  private readonly scrubKey: string | undefined;
 
   constructor(options: TribunlAdapterOptions = {}) {
     const max = options.maxVerdictsPerRun ?? 3;
     if (max < 1) throw new Error("maxVerdictsPerRun must be at least 1");
     this.maxVerdictsPerRun = max;
     this.maxPriceUsd = options.maxPriceUsd;
+    this.scrubKey = options.apiKey ??
+      (typeof process !== "undefined"
+        ? process.env["TRIBUNL_API_KEY"] : undefined);
     this.client = options.client ?? new TribunlClient({
       ...options.clientOptions,
       ...(options.apiKey !== undefined ? { apiKey: options.apiKey } : {}),
@@ -317,6 +391,188 @@ export class TribunlCore {
       this.cache.set(key, normalized);
     }
     return normalized;
+  }
+
+
+  private scrub(text: string): string {
+    return this.scrubKey
+      ? text.split(this.scrubKey).join("[redacted]") : text;
+  }
+
+  /** Every gate receipt this core has produced, in order. */
+  receipts(): GateReceipt[] {
+    return [...this.gateReceipts];
+  }
+
+  lastReceipt(): GateReceipt | null {
+    return this.gateReceipts[this.gateReceipts.length - 1] ?? null;
+  }
+
+  private estimateUsd(checklist: string | undefined, jobType: JobType): number {
+    const isAuthor = checklist !== undefined && checklist.includes("/");
+    return isAuthor ? (jobType === "b2b" ? 30 : 3) : PRICES_USD[jobType];
+  }
+
+  private checkCaps(estimate: number): void {
+    if (this.maxPriceUsd !== undefined && estimate > this.maxPriceUsd) {
+      throw new BudgetExceededError(
+        `estimated verdict price $${estimate.toFixed(2)} exceeds ` +
+        `maxPriceUsd $${this.maxPriceUsd.toFixed(2)}; no call ` +
+        "made, nothing charged",
+      );
+    }
+    if (this.verdictsUsedCount >= this.maxVerdictsPerRun) {
+      throw new BudgetExceededError(
+        `per-run verdict budget reached (${this.maxVerdictsPerRun}); ` +
+        "no call made, nothing charged. Raise maxVerdictsPerRun " +
+        "in adapter config if this run should judge more.",
+      );
+    }
+  }
+
+  private syntheticReceipt(
+    args: GateArgs, key: string, checklistId: string,
+  ): GateReceipt {
+    return {
+      specVersion: "0.1",
+      agreementId: args.agreementId ?? key,
+      idempotencyKey: key,
+      rail: args.rail ?? null,
+      railJobId: args.railJobId ?? null,
+      buyer: args.buyer ?? null,
+      seller: args.seller ?? null,
+      verdictId: null,
+      taskId: null,
+      jobId: null,
+      verdict: null,
+      state: "held",
+      reason: "error",
+      checklistId,
+      checklistHash: null,
+      deliverableHash: "sha256:" + createHash("sha256")
+        .update(args.deliverable ?? "").digest("hex"),
+      evidenceRef: null,
+      leaf: null,
+      receiptUrl: null,
+      signer: null,
+      judgedAt: null,
+      appealDeadline: null,
+      finality: args.finality ?? "appeal-window",
+      releaseState: "held",
+      jobValueUsd: args.jobValueUsd,
+      failedChecks: [],
+    };
+  }
+
+  /**
+   * Pay on Complete gate verdict, spec v0.1. Complete inside
+   * the 48 hour appeal window is pending-finality and does not
+   * approve. Immediate finality is explicit opt-in. Reject,
+   * payment required, judge error, timeout, unknown verdict,
+   * and unsigned verdict all hold. Duplicate and concurrent
+   * calls with the same idempotency key judge once and approve
+   * at most once; a pending result finalizes on a later call
+   * after the deadline or with a real appeal waiver, without
+   * re-judging. Receipt on every outcome. The approval is the
+   * release authorization: the gated tool is the caller's rail
+   * step and should pass the receipt idempotencyKey to the
+   * rail so a retry cannot pay twice.
+   */
+  async gate(args: GateArgs): Promise<GateOutcome> {
+    const jobType = deriveJobType(args.checklist, args.jobType);
+    const key = args.idempotencyKey ?? deriveIdempotencyKey(args, jobType);
+    const checklistId = mapGateChecklist(args.checklist, jobType);
+    const finish = (outcome: GateOutcome): GateOutcome => {
+      const clean = JSON.parse(this.scrub(JSON.stringify(outcome))) as GateOutcome;
+      this.gateReceipts.push(clean.receipt);
+      return clean;
+    };
+    let entry = this.gateCache.get(key);
+    if (entry === undefined) {
+      try {
+        this.checkCaps(this.estimateUsd(args.checklist, jobType));
+      } catch (error) {
+        return finish({
+          approved: false, state: "held", reason: "error",
+          receipt: this.syntheticReceipt(args, key, checklistId),
+          error: this.scrub(
+            error instanceof Error ? error.message : String(error)),
+          checkoutUrl: null, duplicate: false,
+        });
+      }
+      if (typeof this.client.payOnComplete !== "function") {
+        return finish({
+          approved: false, state: "held", reason: "error",
+          receipt: this.syntheticReceipt(args, key, checklistId),
+          error: "client has no payOnComplete: upgrade @tribunl/sdk to ^0.2.0",
+          checkoutUrl: null, duplicate: false,
+        });
+      }
+      this.verdictsUsedCount += 1;
+      entry = {
+        consumed: false,
+        promise: this.client.payOnComplete({
+          checklist: checklistId,
+          brief: args.brief,
+          deliverable: args.deliverable,
+          jobValueUsd: args.jobValueUsd,
+          ...(args.sources !== undefined
+            ? { sources: args.sources.map((source): Source => ({
+                id: source.id,
+                ...(source.text !== undefined ? { text: source.text } : {}),
+                ...(source.url !== undefined ? { url: source.url } : {}),
+              })) }
+            : {}),
+          finality: args.finality ?? "appeal-window",
+          ...(args.appealWaived !== undefined
+            ? { appealWaived: args.appealWaived } : {}),
+          idempotencyKey: key,
+          ...(args.agreementId !== undefined
+            ? { agreementId: args.agreementId } : {}),
+          ...(args.rail !== undefined ? { rail: args.rail } : {}),
+          ...(args.railJobId !== undefined
+            ? { railJobId: args.railJobId } : {}),
+          ...(args.buyer !== undefined ? { buyer: args.buyer } : {}),
+          ...(args.seller !== undefined ? { seller: args.seller } : {}),
+          ...(args.now !== undefined ? { now: args.now } : {}),
+          release: async () => ({ gate: "approved", idempotencyKey: key }),
+        }),
+      };
+      this.gateCache.set(key, entry);
+    }
+    let result: PayOnCompleteResult;
+    try {
+      result = await entry.promise;
+      if (result.state === "pending-finality") {
+        result = await result.finalize(
+          args.appealWaived ? { appealWaived: true } : undefined);
+        entry.promise = Promise.resolve(result);
+      }
+    } catch (error) {
+      // Validation errors throw before judging in the SDK.
+      this.gateCache.delete(key);
+      this.verdictsUsedCount = Math.max(0, this.verdictsUsedCount - 1);
+      return finish({
+        approved: false, state: "held", reason: "error",
+        receipt: this.syntheticReceipt(args, key, checklistId),
+        error: this.scrub(
+          error instanceof Error ? error.message : String(error)),
+        checkoutUrl: null, duplicate: false,
+      });
+    }
+    const receipt: GateReceipt = { ...result.receipt, specVersion: "0.1" };
+    const duplicate = result.state === "released" && entry.consumed;
+    const approved = result.state === "released" && !entry.consumed;
+    if (approved) entry.consumed = true;
+    return finish({
+      approved,
+      state: result.state,
+      reason: duplicate ? "duplicate" : receipt.reason,
+      receipt,
+      error: result.error ? this.scrub(result.error) : null,
+      checkoutUrl: result.paymentRequired?.checkoutUrl ?? null,
+      duplicate,
+    });
   }
 
   async reputation(agentId: string): Promise<Json> {
@@ -413,6 +669,22 @@ export interface TribunlGateOptions extends TribunlAdapterOptions {
   checklist?: string;
   jobType?: JobType;
   jobValueUsd?: number;
+  /** Default "appeal-window": complete inside the 48 hour
+   * appeal window does not approve the release tool.
+   * "immediate" is explicit opt-in chosen at agreement time. */
+  finality?: GateFinality;
+  /** Losing party waived appeal. Only with a real waiver. */
+  appealWaived?: boolean;
+  idempotencyKey?: string;
+  agreementId?: string;
+  rail?: string;
+  railJobId?: string;
+  buyer?: string;
+  seller?: string;
+  /** Clock override in epoch milliseconds. For tests. */
+  now?: () => number;
+  /** Called with the Release Signal receipt on every outcome. */
+  onReceipt?: (receipt: GateReceipt, outcome: GateOutcome) => void;
   /** Static brief and deliverable, when the gated tool input
    * does not carry them. */
   brief?: string;
@@ -421,7 +693,7 @@ export interface TribunlGateOptions extends TribunlAdapterOptions {
   core?: TribunlCore;
   /** Map a gated tool input to evaluate args. Overrides the
    * default field lookup. */
-  extract?: (toolName: string, input: unknown) => Partial<EvaluateArgs>;
+  extract?: (toolName: string, input: unknown) => Partial<GateArgs>;
 }
 
 function pickString(input: Json, keys: string[]): string | undefined {
@@ -441,10 +713,19 @@ function pickNumber(input: Json, keys: string[]): number | undefined {
 }
 
 /**
- * toolApproval policy for generateText or streamText. Named
- * gate tools run only on a complete verdict. Reject, payment
- * required, budget, missing work, and every error deny. Fail
- * closed. Ungated tools are not applicable.
+ * toolApproval policy for generateText or streamText, aligned
+ * to Pay on Complete spec v0.1. Named gate tools run only on a
+ * final complete verdict. Finality defaults to the 48 hour
+ * appeal window: complete inside the window denies with
+ * pending-finality and the Release Signal receipt in the
+ * reason. Call the gate again after the appeal deadline, or
+ * with a real appeal waiver, to finalize without re-judging.
+ * Finality "immediate" is explicit opt-in. Reject, payment
+ * required, budget, missing work, unknown or unsigned
+ * verdict, and every error deny. Fail closed. Duplicate calls
+ * approve at most once. Ungated tools are not applicable.
+ * Receipts are also on gate.receipts() and gate.lastReceipt(),
+ * and the onReceipt option fires on every outcome.
  */
 export function tribunlGate(options: TribunlGateOptions) {
   const core = options.core ?? new TribunlCore(options);
@@ -454,57 +735,58 @@ export function tribunlGate(options: TribunlGateOptions) {
   }): Promise<ToolApprovalStatus> => {
     const { toolName, input } = approvalOptions.toolCall;
     if (!gateTools.has(toolName)) return "not-applicable";
-    try {
-      const record = asRecord(input);
-      const extracted = options.extract?.(toolName, input) ?? {};
-      const brief = extracted.brief ?? options.brief ??
-        pickString(record, ["brief", "task", "prompt"]);
-      const deliverable = extracted.deliverable ?? options.deliverable ??
-        pickString(record, ["deliverable", "work", "output", "result"]);
-      const jobValueUsd = extracted.jobValueUsd ?? options.jobValueUsd ??
-        pickNumber(record, ["jobValueUsd", "job_value_usd", "amountUsd"]);
-      if (!brief || !deliverable || jobValueUsd === undefined) {
-        return {
-          type: "denied",
-          reason:
-            "Tribunl gate: brief, deliverable, and job value are " +
-            "required before this tool can run. Nothing was judged.",
-        };
+    const record = asRecord(input);
+    const extracted = options.extract?.(toolName, input) ?? {};
+    const brief = extracted.brief ?? options.brief ??
+      pickString(record, ["brief", "task", "prompt"]);
+    const deliverable = extracted.deliverable ?? options.deliverable ??
+      pickString(record, ["deliverable", "work", "output", "result"]);
+    const jobValueUsd = extracted.jobValueUsd ?? options.jobValueUsd ??
+      pickNumber(record, ["jobValueUsd", "job_value_usd", "amountUsd"]);
+    const idempotencyKey = extracted.idempotencyKey ??
+      options.idempotencyKey ??
+      pickString(record, ["idempotencyKey", "idempotency_key"]);
+    if (!brief || !deliverable || jobValueUsd === undefined) {
+      const outcome = await core.gate({
+        brief: brief ?? "",
+        deliverable: deliverable ?? "",
+        jobValueUsd: jobValueUsd ?? 0,
+        checklist: extracted.checklist ?? options.checklist,
+        finality: extracted.finality ?? options.finality,
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      }).catch((): GateOutcome | null => null);
+      const receiptNote = outcome
+        ? ` Receipt: ${JSON.stringify(outcome.receipt)}` : "";
+      if (outcome) {
+        try { options.onReceipt?.(outcome.receipt, outcome); } catch { /* receipt callback never opens the gate */ }
       }
-      const receipt = await core.evaluate({
+      return {
+        type: "denied",
+        reason:
+          "Tribunl gate: brief, deliverable, and job value are " +
+          "required before this tool can run. Nothing was judged." +
+          receiptNote,
+      };
+    }
+    let outcome: GateOutcome;
+    try {
+      outcome = await core.gate({
         brief,
         deliverable,
         jobValueUsd,
         checklist: extracted.checklist ?? options.checklist,
         jobType: extracted.jobType ?? options.jobType,
         sources: extracted.sources ?? options.sources,
-        ...(extracted.idempotencyKey !== undefined
-          ? { idempotencyKey: extracted.idempotencyKey } : {}),
+        finality: extracted.finality ?? options.finality,
+        appealWaived: extracted.appealWaived ?? options.appealWaived,
+        agreementId: extracted.agreementId ?? options.agreementId,
+        rail: extracted.rail ?? options.rail,
+        railJobId: extracted.railJobId ?? options.railJobId,
+        buyer: extracted.buyer ?? options.buyer,
+        seller: extracted.seller ?? options.seller,
+        now: extracted.now ?? options.now,
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       });
-      if (receipt["verdict"] === "complete" &&
-          receipt["decision"] === "release") {
-        return {
-          type: "approved",
-          reason:
-            `Tribunl verdict complete. Receipt: ` +
-            `${String(receipt["receipt_url"] ?? receipt["task_id"] ?? "")}`,
-        };
-      }
-      if (receipt["status"] === "payment_required") {
-        return {
-          type: "denied",
-          reason:
-            "Tribunl verdict needs payment first. Hold until a " +
-            `complete verdict lands. Task: ${String(receipt["task_id"])}`,
-        };
-      }
-      return {
-        type: "denied",
-        reason:
-          `Tribunl verdict ${String(receipt["verdict"] ?? "unknown")}. ` +
-          `Failed checks: ${JSON.stringify(receipt["failed_checks"] ?? [])}. ` +
-          `${String(receipt["reasoning"] ?? "")}`,
-      };
     } catch (error) {
       return {
         type: "denied",
@@ -514,8 +796,63 @@ export function tribunlGate(options: TribunlGateOptions) {
           (error instanceof Error ? error.message : String(error)),
       };
     }
+    try { options.onReceipt?.(outcome.receipt, outcome); } catch { /* receipt callback never opens the gate */ }
+    const receiptJson = JSON.stringify(outcome.receipt);
+    if (outcome.approved) {
+      return {
+        type: "approved",
+        reason:
+          "Tribunl verdict complete and final. Pay on Complete " +
+          `state released. Idempotency key: ${outcome.receipt.idempotencyKey}. ` +
+          `Receipt: ${receiptJson}`,
+      };
+    }
+    if (outcome.state === "pending-finality") {
+      return {
+        type: "denied",
+        reason:
+          "Tribunl verdict complete but pending-finality: inside " +
+          "the 48 hour appeal window, release does not run yet. " +
+          `Appeal deadline: ${String(outcome.receipt.appealDeadline)}. ` +
+          "Call the gate again after the deadline, or with a real " +
+          `appeal waiver. Receipt: ${receiptJson}`,
+      };
+    }
+    if (outcome.reason === "payment-required") {
+      return {
+        type: "denied",
+        reason:
+          "Tribunl verdict needs payment first. Hold until a " +
+          `complete verdict lands. Checkout: ${String(outcome.checkoutUrl)}. ` +
+          `Task: ${String(outcome.receipt.taskId)}. Receipt: ${receiptJson}`,
+      };
+    }
+    if (outcome.duplicate) {
+      return {
+        type: "denied",
+        reason:
+          "Tribunl gate already approved this agreement once. " +
+          "Duplicate release held. Idempotency key: " +
+          `${outcome.receipt.idempotencyKey}. Receipt: ${receiptJson}`,
+      };
+    }
+    const failed = outcome.receipt.failedChecks
+      .map((check) => check.id).filter(Boolean);
+    return {
+      type: "denied",
+      reason:
+        `Tribunl gate held: state ${outcome.state}, ` +
+        `reason ${String(outcome.reason ?? "unknown")}, ` +
+        `verdict ${String(outcome.receipt.verdict ?? "none")}. ` +
+        `Failed checks: ${JSON.stringify(failed)}. ` +
+        `${outcome.error ?? ""} Receipt: ${receiptJson}`,
+    };
   };
-  return Object.assign(gate, { core });
+  return Object.assign(gate, {
+    core,
+    receipts: () => core.receipts(),
+    lastReceipt: () => core.lastReceipt(),
+  });
 }
 
 export default tribunlTools;
