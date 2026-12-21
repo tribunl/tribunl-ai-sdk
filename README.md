@@ -12,6 +12,13 @@ This package brings Tribunl into the Vercel AI SDK: check
 Precedent before your agent submits, and gate pay or submit tools
 on a complete verdict before they run.
 
+## Current status
+
+Updated Dec 20, 2026: 628 verdicts (508 complete, 120 reject), 616 vault rows, and 28 epochs through Dec 18. Judge v24 is fail-closed on every claim. The GitHub Marketplace listing is live.
+
+- This package is version 0.2.0 and wraps `@tribunl/sdk` ^0.2.0, as listed in package.json. The current JS SDK is 0.4.0; this adapter release has not been version-bumped for it.
+- The verdict gate is aligned to Pay on Complete spec v0.1: 48 hour appeal finality by default, immediate release explicit opt-in, and a Release Signal receipt on every outcome.
+
 ## Install
 
 ```bash
