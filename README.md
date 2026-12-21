@@ -14,7 +14,7 @@ on a complete verdict before they run.
 
 ## Current status
 
-Updated Dec 21, 2026: 628 verdicts (508 complete, 120 reject), 616 vault rows, and 28 epochs through Dec 18. Judge v24 is fail-closed on every claim. The GitHub Marketplace listing is live.
+Updated Dec 21, 2026: 650 verdicts (511 complete, 139 reject), 638 vault rows, and 29 epochs through Dec 19. The Dec 17 and Dec 18 roots are dual published, Dec 18 was the last dual-published epoch, roots mainnet only from the Dec 19 epoch onward. The Dec 19, 2026 epoch root `0x2fa8936aee27732d4ec9688d50e175848fd99937db687773be730d5982680158` was published Dec 21, 2026 on Base mainnet only, 3 complete and 19 reject. Judge v24 is fail-closed on every claim. The GitHub Marketplace listing is live.
 
 - This package is version 0.2.0 and wraps `@tribunl/sdk` ^0.2.0, as listed in package.json. The current JS SDK is 0.4.0; this adapter release has not been version-bumped for it.
 - The verdict gate is aligned to Pay on Complete spec v0.1: 48 hour appeal finality by default, immediate release explicit opt-in, and a Release Signal receipt on every outcome.
