@@ -22,6 +22,8 @@ MCP tool safety is live Dec 29, 2026: house checklist `tribunl/mcp-tool-safety@0
 
 Action concierge live Dec 29, 2026: https://thetribunl.com/concierge/ does the legwork for humans. Drop work, files, links, repo, or PR. Screenshots, PDFs, and Word, Excel, and PowerPoint files are read in your browser and shown for your approval before use. Concierge picks the checklist, runs deterministic preflight, fills the submission, shows exact price, and executes trial, checkout, or keyless route only after one explicit confirm. Tracking, receipt, webhook notify, reject fix list, appeal preparation, and framework wiring included. Firewall: concierge prepares and explains, judge alone decides, no verdict prediction, notes never evidence to the judge, same flat fee complete or reject, Tribunl never holds job funds. Bridge POST /concierge/prepare and related endpoints, free, deterministic. Trials never cover B2B or named checklists.
 
+Haystack component `haystack-tribunl` 0.1.0 is live on PyPI Dec 30, 2026: `TribunlEvaluator` Pipeline component, fail closed, release only on a signed complete verdict. Install: `pip install haystack-tribunl`. Haystack integrations listing pending maintainer review (deepset-ai/haystack-integrations issue 937), not listed yet. Docs: https://thetribunl.com/docs/#haystack
+
 - This package is version 0.2.0 and wraps `@tribunl/sdk` ^0.2.0, as listed in package.json. The current JS SDK is 0.4.0; this adapter release has not been version-bumped for it.
 - The verdict gate is aligned to Pay on Complete spec v0.1: 48 hour appeal finality by default, immediate release explicit opt-in, and a Release Signal receipt on every outcome.
 
