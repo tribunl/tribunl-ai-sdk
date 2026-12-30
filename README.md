@@ -195,3 +195,6 @@ API key.
   `tribunl`, `langchain-tribunl`, `crewai-tribunl`.
 
 Verification, not permission.
+
+If Tribunl is useful to your agents, a [star](https://github.com/tribunl/tribunl-ai-sdk) helps other developers find it.
+
